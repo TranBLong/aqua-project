@@ -1,8 +1,18 @@
 const { db } = require('../firebase');
-const cfg = require('../config');
 const { notifyUser } = require('./pushService');
 
 const DEFAULT_THRESHOLDS = { phMin: 6.5, phMax: 8.5, doMin: 4.0, tempMax: 35, turbidityMax: 70 };
+
+const RECOVERY_MESSAGE = {
+  ph_low: 'pH đã trở lại ngưỡng cho phép',
+  ph_high: 'pH đã trở lại ngưỡng cho phép',
+  do_low: 'Oxy hòa tan đã trở lại ngưỡng cho phép',
+  temp_high: 'Nhiệt độ đã trở lại ngưỡng cho phép',
+  turbidity_high: 'Độ đục đã trở lại ngưỡng cho phép',
+  device_offline: 'Thiết bị đã kết nối lại',
+};
+
+const TRACKED_TYPES = Object.keys(RECOVERY_MESSAGE).filter((t) => t !== 'device_offline');
 
 function evaluate(r, t) {
   const out = [];
@@ -20,47 +30,110 @@ function evaluate(r, t) {
   return out;
 }
 
-const sentOnce = new Set();
+const memory = new Map();
 
-async function claimOnce(pondId, alert, ts) {
-  const key = `${pondId}:${alert.type}`;
-  if (sentOnce.has(key)) return false;
-
-  const ref = db.ref(`alertLatches/${pondId}/${alert.type}`);
-  const result = await ref.transaction((cur) => {
-    if (cur) return;
-    return {
-      ts,
-      metric: alert.metric,
-      value: alert.value,
-      threshold: alert.threshold,
-      message: alert.message,
-    };
-  });
-
-  sentOnce.add(key);
-  return result.committed === true;
+function cacheKey(pondId, type) {
+  return `${pondId}:${type}`;
 }
 
-async function raise(pond, alert, ts) {
-  const first = await claimOnce(pond.id, alert, ts);
-  if (!first) return;
+async function readState(pondId, type) {
+  const key = cacheKey(pondId, type);
+  if (memory.has(key)) return memory.get(key);
+  const snap = await db.ref(`alertState/${pondId}/${type}`).get();
+  const state = snap.val() || { pushed: false, open: false };
+  memory.set(key, state);
+  return state;
+}
 
-  await db.ref(`alerts/${pond.id}`).push({ ...alert, ts, read: false });
+function remember(pondId, type, state) {
+  memory.set(cacheKey(pondId, type), state);
+}
+
+async function writeAlert(pondId, alert, ts) {
+  await db.ref(`alerts/${pondId}`).push({ ...alert, ts, read: false });
+}
+
+async function onViolation(pond, alert, ts) {
+  const before = await readState(pond.id, alert.type);
+  if (before.pushed || before.open) return;
+
+  const ref = db.ref(`alertState/${pond.id}/${alert.type}`);
+  const result = await ref.transaction((cur) => {
+    const state = cur || { pushed: false, open: false };
+    if (state.pushed || state.open) return;
+    return { pushed: true, open: true };
+  });
+  if (!result.committed) {
+    remember(pond.id, alert.type, result.snapshot.val() || { pushed: true, open: true });
+    return;
+  }
+
+  remember(pond.id, alert.type, { pushed: true, open: true });
+  await writeAlert(pond.id, { ...alert, status: 'open' }, ts);
   await notifyUser(pond.ownerId, `⚠️ ${pond.name}`, alert.message, { pondId: pond.id, type: alert.type });
+}
+
+async function onRecover(pond, type, reading, ts) {
+  const before = await readState(pond.id, type);
+  if (!before.open) return;
+
+  const ref = db.ref(`alertState/${pond.id}/${type}`);
+  const result = await ref.transaction((cur) => {
+    if (!cur || !cur.open) return;
+    return { pushed: true, open: false };
+  });
+  if (!result.committed) {
+    remember(pond.id, type, result.snapshot.val() || { pushed: true, open: false });
+    return;
+  }
+
+  remember(pond.id, type, { pushed: true, open: false });
+  await writeAlert(pond.id, {
+    type,
+    status: 'recovered',
+    metric: reading?.metric || type,
+    value: reading?.value ?? null,
+    threshold: reading?.threshold ?? null,
+    message: RECOVERY_MESSAGE[type] || 'Chỉ số đã trở lại ngưỡng cho phép',
+  }, ts);
 }
 
 async function processReading(pond, reading, ts) {
   const thresholds = { ...DEFAULT_THRESHOLDS, ...(pond.thresholds || {}) };
-  for (const a of evaluate(reading, thresholds)) await raise(pond, a, ts);
+  const active = new Map(evaluate(reading, thresholds).map((a) => [a.type, a]));
+
+  for (const type of TRACKED_TYPES) {
+    if (active.has(type)) await onViolation(pond, active.get(type), ts);
+    else {
+      const sample = {
+        metric: type === 'do_low' ? 'do' : type.split('_')[0],
+        value: type.startsWith('ph') ? reading.ph
+          : type === 'do_low' ? reading.do
+          : type === 'temp_high' ? reading.temp
+          : reading.turbidity,
+        threshold: type === 'ph_low' ? thresholds.phMin
+          : type === 'ph_high' ? thresholds.phMax
+          : type === 'do_low' ? thresholds.doMin
+          : type === 'temp_high' ? thresholds.tempMax
+          : thresholds.turbidityMax,
+      };
+      await onRecover(pond, type, sample, ts);
+    }
+  }
 }
 
 async function raiseOffline(pond, ts) {
-  await raise(
-    pond,
-    { type: 'device_offline', metric: 'device', value: 0, threshold: 0, message: 'Thiết bị mất kết nối' },
-    ts,
-  );
+  await onViolation(pond, {
+    type: 'device_offline',
+    metric: 'device',
+    value: 0,
+    threshold: 0,
+    message: 'Thiết bị mất kết nối',
+  }, ts);
 }
 
-module.exports = { DEFAULT_THRESHOLDS, evaluate, processReading, raiseOffline };
+async function markDeviceOnline(pond, ts) {
+  await onRecover(pond, 'device_offline', { metric: 'device', value: 1, threshold: 0 }, ts);
+}
+
+module.exports = { DEFAULT_THRESHOLDS, evaluate, processReading, raiseOffline, markDeviceOnline };
