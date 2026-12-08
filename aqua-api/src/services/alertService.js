@@ -1,5 +1,6 @@
 const { db } = require('../firebase');
 const { notifyUser } = require('./pushService');
+const cfg = require('../config');
 
 const DEFAULT_THRESHOLDS = { phMin: 6.5, phMax: 8.5, doMin: 4.0, tempMax: 35, turbidityMax: 70 };
 
@@ -32,21 +33,24 @@ function evaluate(r, t) {
 
 const memory = new Map();
 
-function cacheKey(pondId, type) {
-  return `${pondId}:${type}`;
-}
-
 async function readState(pondId, type) {
-  const key = cacheKey(pondId, type);
+  const key = `${pondId}:${type}`;
   if (memory.has(key)) return memory.get(key);
   const snap = await db.ref(`alertState/${pondId}/${type}`).get();
-  const state = snap.val() || { pushed: false, open: false };
+  const val = snap.val() || {};
+  const state = {
+    open: !!val.open,
+    lastAt: typeof val.lastAt === 'number' ? val.lastAt : null,
+  };
   memory.set(key, state);
   return state;
 }
 
 function remember(pondId, type, state) {
-  memory.set(cacheKey(pondId, type), state);
+  memory.set(`${pondId}:${type}`, {
+    open: !!state.open,
+    lastAt: typeof state.lastAt === 'number' ? state.lastAt : null,
+  });
 }
 
 async function writeAlert(pondId, alert, ts) {
@@ -55,20 +59,27 @@ async function writeAlert(pondId, alert, ts) {
 
 async function onViolation(pond, alert, ts) {
   const before = await readState(pond.id, alert.type);
-  if (before.pushed || before.open) return;
+  if (before.open) return;
+  if (before.lastAt != null && (ts - before.lastAt) < cfg.alertCooldownMs) return;
 
   const ref = db.ref(`alertState/${pond.id}/${alert.type}`);
   const result = await ref.transaction((cur) => {
-    const state = cur || { pushed: false, open: false };
-    if (state.pushed || state.open) return;
-    return { pushed: true, open: true };
+    const open = !!(cur && cur.open);
+    const lastAt = cur && typeof cur.lastAt === 'number' ? cur.lastAt : null;
+    if (open) return;
+    if (lastAt != null && (ts - lastAt) < cfg.alertCooldownMs) return;
+    return { open: true, lastAt: ts };
   });
   if (!result.committed) {
-    remember(pond.id, alert.type, result.snapshot.val() || { pushed: true, open: true });
+    const val = result.snapshot.val() || {};
+    remember(pond.id, alert.type, {
+      open: !!val.open,
+      lastAt: typeof val.lastAt === 'number' ? val.lastAt : null,
+    });
     return;
   }
 
-  remember(pond.id, alert.type, { pushed: true, open: true });
+  remember(pond.id, alert.type, { open: true, lastAt: ts });
   await writeAlert(pond.id, { ...alert, status: 'open' }, ts);
   await notifyUser(pond.ownerId, `⚠️ ${pond.name}`, alert.message, { pondId: pond.id, type: alert.type });
 }
@@ -79,15 +90,28 @@ async function onRecover(pond, type, reading, ts) {
 
   const ref = db.ref(`alertState/${pond.id}/${type}`);
   const result = await ref.transaction((cur) => {
-    if (!cur || !cur.open) return;
-    return { pushed: true, open: false };
+    if (cur == null) return;
+    if (!cur.open) return;
+    return {
+      open: false,
+      lastAt: typeof cur.lastAt === 'number' ? cur.lastAt : null,
+    };
   });
   if (!result.committed) {
-    remember(pond.id, type, result.snapshot.val() || { pushed: true, open: false });
+    const val = result.snapshot.val() || {};
+    remember(pond.id, type, {
+      open: !!val.open,
+      lastAt: typeof val.lastAt === 'number' ? val.lastAt : before.lastAt,
+    });
     return;
   }
 
-  remember(pond.id, type, { pushed: true, open: false });
+  const committed = result.snapshot.val() || {};
+  remember(pond.id, type, {
+    open: false,
+    lastAt: typeof committed.lastAt === 'number' ? committed.lastAt : before.lastAt,
+  });
+
   await writeAlert(pond.id, {
     type,
     status: 'recovered',
@@ -98,27 +122,22 @@ async function onRecover(pond, type, reading, ts) {
   }, ts);
 }
 
+function sampleFor(type, reading, thresholds) {
+  if (type === 'ph_low' || type === 'ph_high') {
+    return { metric: 'ph', value: reading.ph, threshold: type === 'ph_low' ? thresholds.phMin : thresholds.phMax };
+  }
+  if (type === 'do_low') return { metric: 'do', value: reading.do, threshold: thresholds.doMin };
+  if (type === 'temp_high') return { metric: 'temp', value: reading.temp, threshold: thresholds.tempMax };
+  return { metric: 'turbidity', value: reading.turbidity, threshold: thresholds.turbidityMax };
+}
+
 async function processReading(pond, reading, ts) {
   const thresholds = { ...DEFAULT_THRESHOLDS, ...(pond.thresholds || {}) };
   const active = new Map(evaluate(reading, thresholds).map((a) => [a.type, a]));
 
   for (const type of TRACKED_TYPES) {
     if (active.has(type)) await onViolation(pond, active.get(type), ts);
-    else {
-      const sample = {
-        metric: type === 'do_low' ? 'do' : type.split('_')[0],
-        value: type.startsWith('ph') ? reading.ph
-          : type === 'do_low' ? reading.do
-          : type === 'temp_high' ? reading.temp
-          : reading.turbidity,
-        threshold: type === 'ph_low' ? thresholds.phMin
-          : type === 'ph_high' ? thresholds.phMax
-          : type === 'do_low' ? thresholds.doMin
-          : type === 'temp_high' ? thresholds.tempMax
-          : thresholds.turbidityMax,
-      };
-      await onRecover(pond, type, sample, ts);
-    }
+    else await onRecover(pond, type, sampleFor(type, reading, thresholds), ts);
   }
 }
 
