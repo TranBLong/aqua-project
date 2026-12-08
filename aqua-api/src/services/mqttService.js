@@ -44,6 +44,23 @@ function publishControl(pondId, command) {
   });
 }
 
+function publishRetained(pondId, kind, payload) {
+  if (!client || !client.connected) throw new HttpError(503, 'API chưa kết nối được MQTT broker');
+  return new Promise((resolve, reject) => {
+    client.publish(`${cfg.mqtt.prefix}/${pondId}/${kind}`, payload, { qos: 1, retain: true }, (err) =>
+      err ? reject(new HttpError(502, 'Gửi MQTT thất bại')) : resolve()
+    );
+  });
+}
+
+function publishConfig(pondId, thresholds) {
+  return publishRetained(pondId, 'config', JSON.stringify(thresholds));
+}
+
+function clearConfig(pondId) {
+  return publishRetained(pondId, 'config', '');
+}
+
 const isConnected = () => !!client && client.connected;
 
-module.exports = { start, publishControl, isConnected };
+module.exports = { start, publishControl, publishConfig, clearConfig, isConnected };

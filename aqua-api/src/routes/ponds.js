@@ -5,6 +5,7 @@ const ownPond = require('../middleware/ownPond');
 const { HttpError, wrap, num, str } = require('../utils');
 const { invalidate } = require('../services/pondCache');
 const { DEFAULT_THRESHOLDS, forgetPond } = require('../services/alertService');
+const { publishConfig, clearConfig } = require('../services/mqttService');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -45,6 +46,7 @@ router.post('/', wrap(async (req, res) => {
     await db.ref(`ponds/${pondId}`).set(data);
   }
   invalidate(pondId);
+  await publishConfig(pondId, data.thresholds);
   res.status(201).json({ id: pondId, ...data });
 }));
 
@@ -82,6 +84,7 @@ router.delete('/:pondId', wrap(async (req, res) => {
   });
   invalidate(id);
   forgetPond(id);
+  await clearConfig(id);
   res.status(204).end();
 }));
 

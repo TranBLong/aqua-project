@@ -3,6 +3,7 @@ const { db } = require('../firebase');
 const { HttpError, wrap, num } = require('../utils');
 const { invalidate } = require('../services/pondCache');
 const { DEFAULT_THRESHOLDS } = require('../services/alertService');
+const { publishConfig } = require('../services/mqttService');
 
 const router = express.Router({ mergeParams: true });
 
@@ -51,6 +52,7 @@ router.put('/thresholds', wrap(async (req, res) => {
   if (t.phMin >= t.phMax) throw new HttpError(400, 'phMin phải nhỏ hơn phMax');
   await db.ref(`ponds/${req.pond.id}/thresholds`).set(t);
   invalidate(req.pond.id);
+  await publishConfig(req.pond.id, t);
   res.json(t);
 }));
 

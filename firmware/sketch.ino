@@ -4,7 +4,7 @@
  * Display: SSD1306 OLED (I2C: SDA=21, SCL=22)
  * Protocol: MQTT (HiveMQ) - điều khiển bơm / sục khí / máy cho ăn
  *
- * Topic: <TOPIC_PREFIX>/<POND_ID>/{sensors|control|status}
+ * Topic: <TOPIC_PREFIX>/<POND_ID>/{sensors|control|status|config}
  * -> TOPIC_PREFIX phải GIỐNG biến MQTT_PREFIX trong .env của aqua-api
  * -> POND_ID phải GIỐNG pondId của ao tạo trong app/API
  */
@@ -44,7 +44,7 @@ const char* MQTT_BROKER    = "broker.hivemq.com";
 const int   MQTT_PORT      = 1883;
 const char* MQTT_CLIENT_ID = "esp32-aquaculture";
 
-char TOPIC_DATA[96], TOPIC_CONTROL[96], TOPIC_STATUS[96];
+char TOPIC_DATA[96], TOPIC_CONTROL[96], TOPIC_STATUS[96], TOPIC_CONFIG[96];
 
 DHT dht(DHT_PIN, DHT_TYPE);
 Adafruit_SSD1306 oled(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
@@ -58,10 +58,8 @@ bool alertActive = false;
 unsigned long lastWifiTry = 0;
 unsigned long feederEndAt = 0;
 
-// Ngưỡng tự động (có trễ để relay không đóng/ngắt liên tục)
-const float DO_ON  = 4.0f, DO_OFF  = 5.0f;     // mg/L
-const float TURB_ON = 70.0f, TURB_OFF = 50.0f; // %
-const float PH_MIN = 6.5f, PH_MAX = 8.5f;
+// Ngưỡng runtime, ghi đè bởi topic config (mặc định trùng API)
+float phMin = 6.5f, phMax = 8.5f, doMin = 4.0f, tempMax = 35.0f, turbidityMax = 70.0f;
 const unsigned long FEED_DURATION_MS = 5000;   // máy cho ăn chạy 5s rồi tự tắt
 
 unsigned long lastSensorRead = 0;
@@ -73,6 +71,7 @@ void buildTopics() {
   snprintf(TOPIC_DATA,    sizeof(TOPIC_DATA),    "%s/%s/sensors", TOPIC_PREFIX, POND_ID);
   snprintf(TOPIC_CONTROL, sizeof(TOPIC_CONTROL), "%s/%s/control", TOPIC_PREFIX, POND_ID);
   snprintf(TOPIC_STATUS,  sizeof(TOPIC_STATUS),  "%s/%s/status",  TOPIC_PREFIX, POND_ID);
+  snprintf(TOPIC_CONFIG,  sizeof(TOPIC_CONFIG),  "%s/%s/config",  TOPIC_PREFIX, POND_ID);
 }
 
 void setupWiFi() {
@@ -110,17 +109,18 @@ void setFeeder(bool on) {
 }
 
 void applyAutoControl() {
-  // Sục khí: bật khi DO thấp, tắt khi DO phục hồi
-  if (dissolvedOxygen < DO_ON && !aeratorState)       setAerator(true);
-  else if (dissolvedOxygen > DO_OFF && aeratorState)  setAerator(false);
+  float turbOff = turbidityMax - 20.0f;
+  if (turbOff < 0.0f) turbOff = 0.0f;
 
-  // Bơm: bật khi nước đục, tắt khi trong lại
-  if (turbidity > TURB_ON && !pumpState)              setPump(true);
-  else if (turbidity < TURB_OFF && pumpState)         setPump(false);
+  if (dissolvedOxygen < doMin && !aeratorState)            setAerator(true);
+  else if (dissolvedOxygen > doMin + 1.0f && aeratorState) setAerator(false);
+
+  if (turbidity > turbidityMax && !pumpState)              setPump(true);
+  else if (turbidity < turbOff && pumpState)               setPump(false);
 }
 
 void checkAlert() {
-  alertActive = (pH < PH_MIN || pH > PH_MAX || dissolvedOxygen < DO_ON || temperature > 35.0f);
+  alertActive = (pH < phMin || pH > phMax || dissolvedOxygen < doMin || temperature > tempMax);
 }
 
 void publishSensorData() {
@@ -141,11 +141,45 @@ void publishSensorData() {
   }
 }
 
+bool jsonFloat(const String& s, const char* key, float& out) {
+  String k = String("\"") + key + "\":";
+  int i = s.indexOf(k);
+  if (i < 0) return false;
+  out = s.substring(i + k.length()).toFloat();
+  return true;
+}
+
+void applyConfigJson(const String& msg) {
+  if (msg.length() == 0) {
+    phMin = 6.5f;
+    phMax = 8.5f;
+    doMin = 4.0f;
+    tempMax = 35.0f;
+    turbidityMax = 70.0f;
+    Serial.println("Config cleared, defaults restored");
+    return;
+  }
+  float v;
+  if (jsonFloat(msg, "phMin", v)) phMin = v;
+  if (jsonFloat(msg, "phMax", v)) phMax = v;
+  if (jsonFloat(msg, "doMin", v)) doMin = v;
+  if (jsonFloat(msg, "tempMax", v)) tempMax = v;
+  if (jsonFloat(msg, "turbidityMax", v)) turbidityMax = v;
+  Serial.printf("Config ph %.2f-%.2f doMin %.2f tempMax %.1f turbMax %.1f\n",
+                phMin, phMax, doMin, tempMax, turbidityMax);
+}
+
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
   String msg = "";
   for (unsigned int i = 0; i < length; i++) msg += (char)payload[i];
   msg.trim();
   Serial.printf("MQTT [%s]: %s\n", topic, msg.c_str());
+
+  if (strcmp(topic, TOPIC_CONFIG) == 0) {
+    applyConfigJson(msg);
+    return;
+  }
+  if (strcmp(topic, TOPIC_CONTROL) != 0) return;
 
   if (msg == "mode:auto")        autoMode = true;
   else if (msg == "mode:manual") autoMode = false;
@@ -175,6 +209,7 @@ void ensureMqttConnected() {
     Serial.println(" connected!");
     mqtt.publish(TOPIC_STATUS, "online", true);   // retained
     mqtt.subscribe(TOPIC_CONTROL);
+    mqtt.subscribe(TOPIC_CONFIG);
   } else {
     Serial.printf(" failed (rc=%d)\n", mqtt.state());
   }
