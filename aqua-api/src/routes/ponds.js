@@ -4,7 +4,7 @@ const requireAuth = require('../middleware/auth');
 const ownPond = require('../middleware/ownPond');
 const { HttpError, wrap, num, str } = require('../utils');
 const { invalidate } = require('../services/pondCache');
-const { DEFAULT_THRESHOLDS } = require('../services/alertService');
+const { DEFAULT_THRESHOLDS, forgetPond } = require('../services/alertService');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -76,10 +76,12 @@ router.delete('/:pondId', wrap(async (req, res) => {
     [`pondsLatest/${id}`]: null,
     [`sensorHistory/${id}`]: null,
     [`alerts/${id}`]: null,
+    [`alertState/${id}`]: null,
     [`schedules/${id}`]: null,
     [`feedingLogs/${id}`]: null,
   });
   invalidate(id);
+  forgetPond(id);
   res.status(204).end();
 }));
 

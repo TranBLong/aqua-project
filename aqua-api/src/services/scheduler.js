@@ -26,6 +26,11 @@ async function tick() {
       if (fired.has(key)) continue;
       fired.add(key);
       try {
+        const latest = (await db.ref(`pondsLatest/${pondId}`).get()).val();
+        if (!latest || latest.online !== true) {
+          console.log(`[scheduler] bỏ qua ao ${pondId} lúc ${time}: thiết bị offline`);
+          continue;
+        }
         await feedingService.feed(pondId, 'schedule');
         console.log(`[scheduler] cho ăn ao ${pondId} lúc ${time}`);
       } catch (e) {

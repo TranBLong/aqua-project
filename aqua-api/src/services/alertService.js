@@ -53,6 +53,13 @@ function remember(pondId, type, state) {
   });
 }
 
+function forgetPond(pondId) {
+  const prefix = `${pondId}:`;
+  for (const key of memory.keys()) {
+    if (key.startsWith(prefix)) memory.delete(key);
+  }
+}
+
 async function writeAlert(pondId, alert, ts) {
   await db.ref(`alerts/${pondId}`).push({ ...alert, ts, read: false });
 }
@@ -155,4 +162,4 @@ async function markDeviceOnline(pond, ts) {
   await onRecover(pond, 'device_offline', { metric: 'device', value: 1, threshold: 0 }, ts);
 }
 
-module.exports = { DEFAULT_THRESHOLDS, evaluate, processReading, raiseOffline, markDeviceOnline };
+module.exports = { DEFAULT_THRESHOLDS, evaluate, processReading, raiseOffline, markDeviceOnline, forgetPond };
