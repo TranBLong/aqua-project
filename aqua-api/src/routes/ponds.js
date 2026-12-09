@@ -30,6 +30,7 @@ router.post('/', wrap(async (req, res) => {
     location: b.location ? str(b.location, 'location', { max: 120 }) : '',
     species: b.species ? str(b.species, 'species', { max: 60 }) : '',
     area: b.area !== undefined ? num(b.area, 'area', { min: 0 }) : null,
+    photoUrl: b.photoUrl ? str(b.photoUrl, 'photoUrl', { max: 2048 }) : '',
     thresholds: DEFAULT_THRESHOLDS,
     createdAt: Date.now(),
   };
@@ -65,6 +66,7 @@ router.put('/:pondId', wrap(async (req, res) => {
   if (b.location !== undefined) patch.location = str(b.location, 'location', { min: 0, max: 120 });
   if (b.species !== undefined) patch.species = str(b.species, 'species', { min: 0, max: 60 });
   if (b.area !== undefined) patch.area = num(b.area, 'area', { min: 0 });
+  if (b.photoUrl !== undefined) patch.photoUrl = str(b.photoUrl, 'photoUrl', { min: 0, max: 2048 });
   if (!Object.keys(patch).length) throw new HttpError(400, 'Không có trường nào để cập nhật');
   await db.ref(`ponds/${req.pond.id}`).update(patch);
   invalidate(req.pond.id);

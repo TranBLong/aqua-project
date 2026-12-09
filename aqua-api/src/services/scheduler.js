@@ -14,6 +14,27 @@ function nowInTz() {
   return { time: `${p.hour}:${p.minute}`, day: DAY_INDEX[p.weekday], date: `${p.year}-${p.month}-${p.day}` };
 }
 
+async function cleanupOldSensorHistory() {
+  const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  const ponds = (await db.ref('sensorHistory').get()).val() || {};
+
+  for (const pondId of Object.keys(ponds)) {
+    const oldSnap = await db
+      .ref(`sensorHistory/${pondId}`)
+      .orderByChild('ts')
+      .endAt(cutoff)
+      .get();
+    const updates = {};
+    oldSnap.forEach((child) => {
+      updates[child.key] = null;
+    });
+    if (Object.keys(updates).length > 0) {
+      await db.ref(`sensorHistory/${pondId}`).update(updates);
+      console.log(`[cleanup] Đã xóa ${Object.keys(updates).length} bản ghi ao ${pondId}`);
+    }
+  }
+}
+
 async function tick() {
   const { time, day, date } = nowInTz();
   const snap = await db.ref('schedules').get();
@@ -43,6 +64,10 @@ async function tick() {
 
 function start() {
   setInterval(() => tick().catch((e) => console.error('[scheduler]', e.message)), 20 * 1000);
+  cleanupOldSensorHistory().catch((e) => console.error('[cleanup]', e.message));
+  setInterval(() => {
+    cleanupOldSensorHistory().catch((e) => console.error('[cleanup]', e.message));
+  }, 24 * 60 * 60 * 1000);
 }
 
 module.exports = { start, nowInTz };

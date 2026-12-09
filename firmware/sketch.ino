@@ -120,7 +120,9 @@ void applyAutoControl() {
 }
 
 void checkAlert() {
-  alertActive = (pH < phMin || pH > phMax || dissolvedOxygen < doMin || temperature > tempMax);
+  alertActive = (pH < phMin || pH > phMax ||
+    dissolvedOxygen < doMin || temperature > tempMax ||
+    turbidity > turbidityMax);
 }
 
 void publishSensorData() {

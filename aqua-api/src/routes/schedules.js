@@ -26,6 +26,14 @@ function parseSchedule(b, partial = false) {
   return out;
 }
 
+async function checkDuplicateTime(ref, time, excludeId = null) {
+  const schedules = (await ref.get()).val() || {};
+  const duplicated = Object.entries(schedules).some(
+    ([id, schedule]) => id !== excludeId && schedule.time === time
+  );
+  if (duplicated) throw new HttpError(409, 'Giờ cho ăn này đã tồn tại trong ao');
+}
+
 // GET /ponds/:pondId/schedules
 router.get('/schedules', wrap(async (req, res) => {
   const snap = await db.ref(`schedules/${req.params.pondId}`).get();
@@ -39,6 +47,7 @@ router.post('/schedules', wrap(async (req, res) => {
   const count = Object.keys((await ref.get()).val() || {}).length;
   if (count >= MAX_SCHEDULES) throw new HttpError(400, `Tối đa ${MAX_SCHEDULES} lịch cho mỗi ao`);
   const data = { label: '', ...parseSchedule(req.body || {}), createdAt: Date.now() };
+  await checkDuplicateTime(ref, data.time);
   const child = ref.push();
   await child.set(data);
   res.status(201).json({ id: child.key, ...data });
@@ -50,6 +59,13 @@ router.put('/schedules/:scheduleId', wrap(async (req, res) => {
   if (!(await ref.get()).exists()) throw new HttpError(404, 'Không tìm thấy lịch');
   const patch = parseSchedule(req.body || {}, true);
   if (!Object.keys(patch).length) throw new HttpError(400, 'Không có trường nào để cập nhật');
+  if (patch.time !== undefined) {
+    await checkDuplicateTime(
+      db.ref(`schedules/${req.params.pondId}`),
+      patch.time,
+      req.params.scheduleId
+    );
+  }
   await ref.update(patch);
   res.json({ id: req.params.scheduleId, ...(await ref.get()).val() });
 }));
