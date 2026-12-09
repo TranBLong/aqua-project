@@ -1,165 +1,134 @@
 const { db } = require('../firebase');
 const { notifyUser } = require('./pushService');
-const cfg = require('../config');
 
-const DEFAULT_THRESHOLDS = { phMin: 6.5, phMax: 8.5, doMin: 4.0, tempMax: 35, turbidityMax: 70 };
-
-const RECOVERY_MESSAGE = {
-  ph_low: 'pH đã trở lại ngưỡng cho phép',
-  ph_high: 'pH đã trở lại ngưỡng cho phép',
-  do_low: 'Oxy hòa tan đã trở lại ngưỡng cho phép',
-  temp_high: 'Nhiệt độ đã trở lại ngưỡng cho phép',
-  turbidity_high: 'Độ đục đã trở lại ngưỡng cho phép',
-  device_offline: 'Thiết bị đã kết nối lại',
+// Không áp dụng ngưỡng sinh học mặc định cho mọi loài thủy sản.
+// Người dùng cấu hình đủ min/max cho từng ao trước khi phân loại.
+const DEFAULT_THRESHOLDS = {
+  phMin: null, phMax: null,
+  doMin: null, doMax: null,
+  tempMin: null, tempMax: null,
+  turbidityMin: null, turbidityMax: null,
 };
 
-const TRACKED_TYPES = Object.keys(RECOVERY_MESSAGE).filter((t) => t !== 'device_offline');
+const METRICS = [
+  { key: 'temp', label: 'Nhiệt độ', unit: '°C', min: 'tempMin', max: 'tempMax' },
+  { key: 'ph', label: 'pH', unit: '', min: 'phMin', max: 'phMax' },
+  { key: 'do', label: 'Oxy hòa tan', unit: ' mg/L', min: 'doMin', max: 'doMax' },
+  { key: 'turbidity', label: 'Độ đục', unit: '%', min: 'turbidityMin', max: 'turbidityMax' },
+];
 
-function evaluate(r, t) {
-  const out = [];
-  const ok = (v) => Number.isFinite(v);
-  if (ok(r.ph) && r.ph < t.phMin)
-    out.push({ type: 'ph_low', metric: 'ph', value: r.ph, threshold: t.phMin, message: `pH thấp: ${r.ph} (ngưỡng ${t.phMin})` });
-  if (ok(r.ph) && r.ph > t.phMax)
-    out.push({ type: 'ph_high', metric: 'ph', value: r.ph, threshold: t.phMax, message: `pH cao: ${r.ph} (ngưỡng ${t.phMax})` });
-  if (ok(r.do) && r.do < t.doMin)
-    out.push({ type: 'do_low', metric: 'do', value: r.do, threshold: t.doMin, message: `Oxy hòa tan thấp: ${r.do} mg/L (ngưỡng ${t.doMin})` });
-  if (ok(r.temp) && r.temp > t.tempMax)
-    out.push({ type: 'temp_high', metric: 'temp', value: r.temp, threshold: t.tempMax, message: `Nhiệt độ cao: ${r.temp}°C (ngưỡng ${t.tempMax})` });
-  if (ok(r.turbidity) && r.turbidity > t.turbidityMax)
-    out.push({ type: 'turbidity_high', metric: 'turbidity', value: r.turbidity, threshold: t.turbidityMax, message: `Nước đục: ${r.turbidity}% (ngưỡng ${t.turbidityMax})` });
-  return out;
+function classify(value, min, max) {
+  if (!Number.isFinite(value) || !Number.isFinite(min) || !Number.isFinite(max)) return null;
+  if (value < min) return 'low';
+  if (value > max) return 'high';
+  return 'normal';
 }
 
-const memory = new Map();
-
-async function readState(pondId, type) {
-  const key = `${pondId}:${type}`;
-  if (memory.has(key)) return memory.get(key);
-  const snap = await db.ref(`alertState/${pondId}/${type}`).get();
-  const val = snap.val() || {};
-  const state = {
-    open: !!val.open,
-    lastAt: typeof val.lastAt === 'number' ? val.lastAt : null,
-  };
-  memory.set(key, state);
-  return state;
+function evaluate(reading, thresholds) {
+  return METRICS.map((metric) => {
+    const state = classify(reading[metric.key], thresholds[metric.min], thresholds[metric.max]);
+    if (!state) return null;
+    return { metric: metric.key, state, value: reading[metric.key],
+      min: thresholds[metric.min], max: thresholds[metric.max] };
+  }).filter(Boolean);
 }
 
-function remember(pondId, type, state) {
-  memory.set(`${pondId}:${type}`, {
-    open: !!state.open,
-    lastAt: typeof state.lastAt === 'number' ? state.lastAt : null,
-  });
-}
-
-function forgetPond(pondId) {
-  const prefix = `${pondId}:`;
-  for (const key of memory.keys()) {
-    if (key.startsWith(prefix)) memory.delete(key);
-  }
+function stateMessage(metric, state, value, min, max) {
+  const item = METRICS.find((m) => m.key === metric);
+  const label = item?.label || metric;
+  const unit = item?.unit || '';
+  if (state === 'low') return `${label} thấp: ${value}${unit} (ngưỡng ${min}–${max})`;
+  if (state === 'high') return `${label} cao: ${value}${unit} (ngưỡng ${min}–${max})`;
+  return `${label} đã trở lại bình thường: ${value}${unit} (ngưỡng ${min}–${max})`;
 }
 
 async function writeAlert(pondId, alert, ts) {
   await db.ref(`alerts/${pondId}`).push({ ...alert, ts, read: false });
 }
 
-async function onViolation(pond, alert, ts) {
-  const before = await readState(pond.id, alert.type);
-  if (before.open) return;
-  if (before.lastAt != null && (ts - before.lastAt) < cfg.alertCooldownMs) return;
+async function transitionMetric(pond, item, ts) {
+  const ref = db.ref(`alertState/${pond.id}/metrics/${item.metric}`);
+  let previousStatus = null;
 
-  const ref = db.ref(`alertState/${pond.id}/${alert.type}`);
-  const result = await ref.transaction((cur) => {
-    const open = !!(cur && cur.open);
-    const lastAt = cur && typeof cur.lastAt === 'number' ? cur.lastAt : null;
-    if (open) return;
-    if (lastAt != null && (ts - lastAt) < cfg.alertCooldownMs) return;
-    return { open: true, lastAt: ts };
-  });
-  if (!result.committed) {
-    const val = result.snapshot.val() || {};
-    remember(pond.id, alert.type, {
-      open: !!val.open,
-      lastAt: typeof val.lastAt === 'number' ? val.lastAt : null,
-    });
-    return;
-  }
-
-  remember(pond.id, alert.type, { open: true, lastAt: ts });
-  await writeAlert(pond.id, { ...alert, status: 'open' }, ts);
-  await notifyUser(pond.ownerId, `⚠️ ${pond.name}`, alert.message, { pondId: pond.id, type: alert.type });
-}
-
-async function onRecover(pond, type, reading, ts) {
-  const before = await readState(pond.id, type);
-  if (!before.open) return;
-
-  const ref = db.ref(`alertState/${pond.id}/${type}`);
-  const result = await ref.transaction((cur) => {
-    if (cur == null) return;
-    if (!cur.open) return;
+  const result = await ref.transaction((current) => {
+    previousStatus = current?.status || null;
+    if (previousStatus === item.state) return;
     return {
-      open: false,
-      lastAt: typeof cur.lastAt === 'number' ? cur.lastAt : null,
+      status: item.state,
+      value: item.value,
+      min: item.min,
+      max: item.max,
+      updatedAt: ts,
     };
   });
-  if (!result.committed) {
-    const val = result.snapshot.val() || {};
-    remember(pond.id, type, {
-      open: !!val.open,
-      lastAt: typeof val.lastAt === 'number' ? val.lastAt : before.lastAt,
-    });
-    return;
-  }
 
-  const committed = result.snapshot.val() || {};
-  remember(pond.id, type, {
-    open: false,
-    lastAt: typeof committed.lastAt === 'number' ? committed.lastAt : before.lastAt,
-  });
+  if (!result.committed) return;
+  // Lần đầu chỉ tạo trạng thái nền, tránh gửi thông báo giả khi khởi động.
+  if (previousStatus == null) return;
 
-  await writeAlert(pond.id, {
+  const type = `${item.metric}_${item.state}`;
+  const message = stateMessage(item.metric, item.state, item.value, item.min, item.max);
+  const event = {
     type,
-    status: 'recovered',
-    metric: reading?.metric || type,
-    value: reading?.value ?? null,
-    threshold: reading?.threshold ?? null,
-    message: RECOVERY_MESSAGE[type] || 'Chỉ số đã trở lại ngưỡng cho phép',
-  }, ts);
+    metric: item.metric,
+    state: item.state,
+    previousState: previousStatus,
+    status: 'transition',
+    value: item.value,
+    threshold: item.state === 'low' ? item.min : item.state === 'high' ? item.max : null,
+    min: item.min,
+    max: item.max,
+    message,
+  };
+
+  await writeAlert(pond.id, event, ts);
+  const title = item.state === 'normal' ? `✅ ${pond.name}` : `⚠️ ${pond.name}`;
+  await notifyUser(pond.ownerId, title, message, {
+    pondId: pond.id, type, metric: item.metric, state: item.state,
+  });
 }
 
-function sampleFor(type, reading, thresholds) {
-  if (type === 'ph_low' || type === 'ph_high') {
-    return { metric: 'ph', value: reading.ph, threshold: type === 'ph_low' ? thresholds.phMin : thresholds.phMax };
-  }
-  if (type === 'do_low') return { metric: 'do', value: reading.do, threshold: thresholds.doMin };
-  if (type === 'temp_high') return { metric: 'temp', value: reading.temp, threshold: thresholds.tempMax };
-  return { metric: 'turbidity', value: reading.turbidity, threshold: thresholds.turbidityMax };
+async function transitionDevice(pond, nextStatus, ts) {
+  const ref = db.ref(`alertState/${pond.id}/device`);
+  let previousStatus = null;
+  const result = await ref.transaction((current) => {
+    previousStatus = current?.status || null;
+    if (previousStatus === nextStatus) return;
+    return { status: nextStatus, updatedAt: ts };
+  });
+  if (!result.committed || previousStatus == null) return;
+
+  const online = nextStatus === 'online';
+  const type = online ? 'device_online' : 'device_offline';
+  const message = online ? 'Thiết bị đã kết nối lại' : 'Thiết bị mất kết nối';
+  await writeAlert(pond.id, {
+    type, metric: 'device', state: nextStatus, previousState: previousStatus,
+    status: 'transition', value: online ? 1 : 0, message,
+  }, ts);
+  await notifyUser(
+    pond.ownerId,
+    online ? `✅ ${pond.name}` : `⚠️ ${pond.name}`,
+    message,
+    { pondId: pond.id, type, state: nextStatus }
+  );
 }
 
 async function processReading(pond, reading, ts) {
   const thresholds = { ...DEFAULT_THRESHOLDS, ...(pond.thresholds || {}) };
-  const active = new Map(evaluate(reading, thresholds).map((a) => [a.type, a]));
-
-  for (const type of TRACKED_TYPES) {
-    if (active.has(type)) await onViolation(pond, active.get(type), ts);
-    else await onRecover(pond, type, sampleFor(type, reading, thresholds), ts);
-  }
+  const states = evaluate(reading, thresholds);
+  for (const item of states) await transitionMetric(pond, item, ts);
 }
 
 async function raiseOffline(pond, ts) {
-  await onViolation(pond, {
-    type: 'device_offline',
-    metric: 'device',
-    value: 0,
-    threshold: 0,
-    message: 'Thiết bị mất kết nối',
-  }, ts);
+  await transitionDevice(pond, 'offline', ts);
 }
 
 async function markDeviceOnline(pond, ts) {
-  await onRecover(pond, 'device_offline', { metric: 'device', value: 1, threshold: 0 }, ts);
+  await transitionDevice(pond, 'online', ts);
 }
 
-module.exports = { DEFAULT_THRESHOLDS, evaluate, processReading, raiseOffline, markDeviceOnline, forgetPond };
+module.exports = {
+  DEFAULT_THRESHOLDS, METRICS, classify, evaluate,
+  processReading, raiseOffline, markDeviceOnline,
+  forgetPond: () => {},
+};
