@@ -39,17 +39,30 @@ router.get('/thresholds', wrap(async (req, res) => {
   res.json({ ...DEFAULT_THRESHOLDS, ...(req.pond.thresholds || {}) });
 }));
 
-// PUT /ponds/:pondId/thresholds  { phMin, phMax, doMin, tempMax, turbidityMax }
+// PUT /ponds/:pondId/thresholds
 router.put('/thresholds', wrap(async (req, res) => {
   const b = req.body || {};
   const t = {
+    tempMin: num(b.tempMin, 'tempMin', { min: 0, max: 60 }),
+    tempMax: num(b.tempMax, 'tempMax', { min: 0, max: 60 }),
     phMin: num(b.phMin, 'phMin', { min: 0, max: 14 }),
     phMax: num(b.phMax, 'phMax', { min: 0, max: 14 }),
     doMin: num(b.doMin, 'doMin', { min: 0, max: 20 }),
-    tempMax: num(b.tempMax, 'tempMax', { min: 0, max: 60 }),
+    doMax: num(b.doMax, 'doMax', { min: 0, max: 20 }),
+    turbidityMin: num(b.turbidityMin, 'turbidityMin', { min: 0, max: 100 }),
     turbidityMax: num(b.turbidityMax, 'turbidityMax', { min: 0, max: 100 }),
   };
-  if (t.phMin >= t.phMax) throw new HttpError(400, 'phMin phải nhỏ hơn phMax');
+  const ranges = [
+    ['tempMin', 'tempMax', 'Nhiệt độ'],
+    ['phMin', 'phMax', 'pH'],
+    ['doMin', 'doMax', 'Oxy'],
+    ['turbidityMin', 'turbidityMax', 'Độ đục'],
+  ];
+  for (const [minKey, maxKey, label] of ranges) {
+    if (t[minKey] >= t[maxKey]) {
+      throw new HttpError(400, `${label}: ngưỡng tối thiểu phải nhỏ hơn ngưỡng tối đa`);
+    }
+  }
   await db.ref(`ponds/${req.pond.id}/thresholds`).set(t);
   invalidate(req.pond.id);
   await publishConfig(req.pond.id, t);

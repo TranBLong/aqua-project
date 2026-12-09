@@ -59,7 +59,10 @@ unsigned long lastWifiTry = 0;
 unsigned long feederEndAt = 0;
 
 // Ngưỡng runtime, ghi đè bởi topic config (mặc định trùng API)
-float phMin = 6.5f, phMax = 8.5f, doMin = 4.0f, tempMax = 35.0f, turbidityMax = 70.0f;
+float phMin = 6.5f, phMax = 8.5f;
+float doMin = 4.0f, doMax = 10.0f;
+float tempMin = 20.0f, tempMax = 35.0f;
+float turbidityMin = 0.0f, turbidityMax = 70.0f;
 const unsigned long FEED_DURATION_MS = 5000;   // máy cho ăn chạy 5s rồi tự tắt
 
 unsigned long lastSensorRead = 0;
@@ -121,8 +124,9 @@ void applyAutoControl() {
 
 void checkAlert() {
   alertActive = (pH < phMin || pH > phMax ||
-    dissolvedOxygen < doMin || temperature > tempMax ||
-    turbidity > turbidityMax);
+    dissolvedOxygen < doMin || dissolvedOxygen > doMax ||
+    temperature < tempMin || temperature > tempMax ||
+    turbidity < turbidityMin || turbidity > turbidityMax);
 }
 
 void publishSensorData() {
@@ -147,7 +151,10 @@ bool jsonFloat(const String& s, const char* key, float& out) {
   String k = String("\"") + key + "\":";
   int i = s.indexOf(k);
   if (i < 0) return false;
-  out = s.substring(i + k.length()).toFloat();
+  String value = s.substring(i + k.length());
+  value.trim();
+  if (value.startsWith("null") || value.startsWith("\"")) return false;
+  out = value.toFloat();
   return true;
 }
 
@@ -156,19 +163,25 @@ void applyConfigJson(const String& msg) {
     phMin = 6.5f;
     phMax = 8.5f;
     doMin = 4.0f;
+    doMax = 10.0f;
+    tempMin = 20.0f;
     tempMax = 35.0f;
+    turbidityMin = 0.0f;
     turbidityMax = 70.0f;
     Serial.println("Config cleared, defaults restored");
     return;
   }
   float v;
+  if (jsonFloat(msg, "tempMin", v)) tempMin = v;
+  if (jsonFloat(msg, "tempMax", v)) tempMax = v;
   if (jsonFloat(msg, "phMin", v)) phMin = v;
   if (jsonFloat(msg, "phMax", v)) phMax = v;
   if (jsonFloat(msg, "doMin", v)) doMin = v;
-  if (jsonFloat(msg, "tempMax", v)) tempMax = v;
+  if (jsonFloat(msg, "doMax", v)) doMax = v;
+  if (jsonFloat(msg, "turbidityMin", v)) turbidityMin = v;
   if (jsonFloat(msg, "turbidityMax", v)) turbidityMax = v;
-  Serial.printf("Config ph %.2f-%.2f doMin %.2f tempMax %.1f turbMax %.1f\n",
-                phMin, phMax, doMin, tempMax, turbidityMax);
+  Serial.printf("Config temp %.1f-%.1f ph %.2f-%.2f do %.2f-%.2f turb %.1f-%.1f\n",
+                tempMin, tempMax, phMin, phMax, doMin, doMax, turbidityMin, turbidityMax);
 }
 
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
