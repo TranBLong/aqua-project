@@ -45,17 +45,28 @@ async function tick() {
       if (!s.enabled || s.time !== time || !(s.days || []).includes(day)) continue;
       const key = `${id}:${date}:${time}`;
       if (fired.has(key)) continue;
-      fired.add(key);
+
       try {
         const latest = (await db.ref(`pondsLatest/${pondId}`).get()).val();
+
         if (!latest || latest.online !== true) {
-          console.log(`[scheduler] bỏ qua ao ${pondId} lúc ${time}: thiết bị offline`);
+          console.log(
+            `[scheduler] ao ${pondId} offline lúc ${time}, sẽ thử lại`
+          );
           continue;
         }
+
         await feedingService.feed(pondId, 'schedule');
+
+        // Chỉ đánh dấu đã chạy sau khi feed() hoàn thành
+        fired.add(key);
+
         console.log(`[scheduler] cho ăn ao ${pondId} lúc ${time}`);
       } catch (e) {
-        console.error(`[scheduler] lỗi cho ăn ao ${pondId}:`, e.message);
+        console.error(
+          `[scheduler] lỗi cho ăn ao ${pondId}, sẽ thử lại:`,
+          e.message
+        );
       }
     }
   }
