@@ -16,6 +16,7 @@ app.get('/health', (req, res) => {
 
 app.use('/users', require('./routes/users'));
 app.use('/ponds', require('./routes/ponds'));
+app.use('/upload', require('./routes/upload'));
 
 app.use((req, res) => res.status(404).json({ error: 'Không tìm thấy endpoint' }));
 
