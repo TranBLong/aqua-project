@@ -43,6 +43,8 @@ const int   WIFI_CHANNEL  = 6;
 const char* MQTT_BROKER    = "broker.hivemq.com";
 const int   MQTT_PORT      = 1883;
 const char* MQTT_CLIENT_ID = "esp32-aquaculture";
+const char* MQTT_USER      = "";
+const char* MQTT_PASS      = "";
 
 char TOPIC_DATA[96], TOPIC_CONTROL[96], TOPIC_STATUS[96], TOPIC_CONFIG[96];
 
@@ -70,6 +72,7 @@ unsigned long lastMqttPublish = 0;
 unsigned long lastMqttReconnect = 0;
 unsigned long lastDisplayUpdate = 0;
 
+// Tạo các topic MQTT theo prefix và mã ao đã cấu hình.
 void buildTopics() {
   snprintf(TOPIC_DATA,    sizeof(TOPIC_DATA),    "%s/%s/sensors", TOPIC_PREFIX, POND_ID);
   snprintf(TOPIC_CONTROL, sizeof(TOPIC_CONTROL), "%s/%s/control", TOPIC_PREFIX, POND_ID);
@@ -77,6 +80,7 @@ void buildTopics() {
   snprintf(TOPIC_CONFIG,  sizeof(TOPIC_CONFIG),  "%s/%s/config",  TOPIC_PREFIX, POND_ID);
 }
 
+// Kết nối Wi-Fi lần đầu và báo trạng thái lên Serial/LED.
 void setupWiFi() {
   Serial.print("Connecting to WiFi: ");
   Serial.println(WIFI_SSID);
@@ -111,6 +115,7 @@ void setFeeder(bool on) {
   feederEndAt = on ? millis() + FEED_DURATION_MS : 0;
 }
 
+// Tự điều khiển bơm và sục khí dựa trên số liệu cảm biến.
 void applyAutoControl() {
   float turbOff = turbidityMax - 20.0f;
   if (turbOff < 0.0f) turbOff = 0.0f;
@@ -122,6 +127,7 @@ void applyAutoControl() {
   else if (turbidity < turbOff && pumpState)               setPump(false);
 }
 
+// Kiểm tra các chỉ số hiện tại có vượt ngưỡng cảnh báo hay không.
 void checkAlert() {
   alertActive = (pH < phMin || pH > phMax ||
     dissolvedOxygen < doMin || dissolvedOxygen > doMax ||
@@ -129,6 +135,7 @@ void checkAlert() {
     turbidity < turbidityMin || turbidity > turbidityMax);
 }
 
+// Gửi số liệu và trạng thái thiết bị hiện tại lên MQTT.
 void publishSensorData() {
   if (!mqtt.connected()) return;
 
@@ -147,6 +154,7 @@ void publishSensorData() {
   }
 }
 
+// Đọc một giá trị số thực từ chuỗi cấu hình JSON.
 bool jsonFloat(const String& s, const char* key, float& out) {
   String k = String("\"") + key + "\":";
   int i = s.indexOf(k);
@@ -158,6 +166,7 @@ bool jsonFloat(const String& s, const char* key, float& out) {
   return true;
 }
 
+// Cập nhật ngưỡng cảnh báo từ cấu hình nhận qua MQTT.
 void applyConfigJson(const String& msg) {
   if (msg.length() == 0) {
     phMin = 6.5f;
@@ -184,6 +193,7 @@ void applyConfigJson(const String& msg) {
                 tempMin, tempMax, phMin, phMax, doMin, doMax, turbidityMin, turbidityMax);
 }
 
+// Xử lý lệnh điều khiển và cấu hình nhận từ broker.
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
   String msg = "";
   for (unsigned int i = 0; i < length; i++) msg += (char)payload[i];
@@ -208,6 +218,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   publishSensorData();   // báo trạng thái mới ngay, không chờ 5s
 }
 
+// Duy trì kết nối MQTT và đăng ký các topic điều khiển/cấu hình.
 void ensureMqttConnected() {
   if (WiFi.status() != WL_CONNECTED) return;
   if (mqtt.connected()) return;
@@ -219,8 +230,14 @@ void ensureMqttConnected() {
   Serial.print("Connecting to MQTT broker...");
   String clientId = String(MQTT_CLIENT_ID) + "-" + String((uint32_t)esp_random(), HEX);
 
-  // Last Will: nếu ESP32 mất kết nối, broker tự phát "offline"
-  if (mqtt.connect(clientId.c_str(), nullptr, nullptr, TOPIC_STATUS, 1, true, "offline")) {
+  // Last Will: nếu ESP32 mất kết nối, broker tự phát "offline".
+  bool connected;
+  if (MQTT_USER[0] == '\0' && MQTT_PASS[0] == '\0') {
+    connected = mqtt.connect(clientId.c_str(), TOPIC_STATUS, 1, true, "offline");
+  } else {
+    connected = mqtt.connect(clientId.c_str(), MQTT_USER, MQTT_PASS, TOPIC_STATUS, 1, true, "offline");
+  }
+  if (connected) {
     Serial.println(" connected!");
     mqtt.publish(TOPIC_STATUS, "online", true);   // retained
     mqtt.subscribe(TOPIC_CONTROL);
@@ -230,6 +247,7 @@ void ensureMqttConnected() {
   }
 }
 
+// Đọc cảm biến, cập nhật cảnh báo và chạy điều khiển tự động nếu cần.
 void readSensors() {
   float t = dht.readTemperature();
   float h = dht.readHumidity();
@@ -248,6 +266,7 @@ void readSensors() {
   if (autoMode) applyAutoControl();
 }
 
+// Hiển thị số liệu và trạng thái hệ thống lên màn hình OLED.
 void updateDisplay() {
   oled.clearDisplay();
   oled.setCursor(0, 0);
@@ -261,6 +280,7 @@ void updateDisplay() {
   oled.display();
 }
 
+// Khởi tạo chân GPIO, cảm biến, màn hình, Wi-Fi và MQTT.
 void setup() {
   Serial.begin(115200);
   analogReadResolution(12);
@@ -296,6 +316,7 @@ void setup() {
   mqtt.setCallback(mqttCallback);
 }
 
+// Vòng lặp chính xử lý kết nối, đọc cảm biến và cập nhật thiết bị.
 void loop() {
   unsigned long now = millis();
 
