@@ -13,6 +13,7 @@ app.use(express.json({ limit: '100kb' }));
 app.get('/health', (req, res) => {
   const memory = process.memoryUsage();
   res.json({
+    ok: true,
     status: 'ok',
     mqtt: mqttService.isConnected(),
     uptime: Math.round(process.uptime()),
