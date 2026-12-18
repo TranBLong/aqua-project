@@ -1,28 +1,27 @@
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const { db } = require('../firebase');
 const { HttpError, wrap } = require('../utils');
+const { validateControlBody } = require('../utils/control');
 const mqttService = require('../services/mqttService');
 const feedingService = require('../services/feedingService');
 
 const router = express.Router({ mergeParams: true });
-const DEVICES = ['pump', 'aerator', 'feeder'];
+const controlLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 30,
+  keyGenerator: (req) => req.user.uid,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Bạn đã gửi quá nhiều lệnh điều khiển. Vui lòng thử lại sau một phút.' },
+});
 
 // POST /ponds/:pondId/control
 //   { "device": "pump" | "aerator" | "feeder", "state": true|false }
 //   { "mode": "auto" | "manual" }
-router.post('/control', wrap(async (req, res) => {
+router.post('/control', controlLimiter, wrap(async (req, res) => {
   const { pondId } = req.params;
-  const { device, state, mode } = req.body || {};
-
-  let command;
-  if (mode !== undefined) {
-    if (!['auto', 'manual'].includes(mode)) throw new HttpError(400, 'mode phải là "auto" hoặc "manual"');
-    command = `mode:${mode}`;
-  } else {
-    if (!DEVICES.includes(device)) throw new HttpError(400, `device phải thuộc: ${DEVICES.join(', ')}`);
-    if (typeof state !== 'boolean') throw new HttpError(400, 'state phải là true/false');
-    command = `${device}:${state ? 1 : 0}`;
-  }
+  const command = validateControlBody(req.body);
 
   const latest = (await db.ref(`pondsLatest/${pondId}`).get()).val();
   if (!latest || latest.online !== true) throw new HttpError(409, 'Thiết bị đang offline');
