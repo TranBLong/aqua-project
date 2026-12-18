@@ -1,0 +1,11 @@
+user api
+topic read aqua/lq-7f3a/+/sensors
+topic read aqua/lq-7f3a/+/status
+topic write aqua/lq-7f3a/+/control
+topic write aqua/lq-7f3a/+/config
+
+user esp32
+topic write aqua/lq-7f3a/+/sensors
+topic write aqua/lq-7f3a/+/status
+topic read aqua/lq-7f3a/+/control
+topic read aqua/lq-7f3a/+/config

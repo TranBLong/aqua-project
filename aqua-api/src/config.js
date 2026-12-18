@@ -12,6 +12,8 @@ module.exports = {
   mqtt: {
     url: process.env.MQTT_URL || 'mqtt://broker.hivemq.com:1883',
     prefix: required('MQTT_PREFIX').replace(/\/+$/, ''),
+    username: process.env.MQTT_USERNAME || undefined,
+    password: process.env.MQTT_PASSWORD || undefined,
   },
   firebase: {
     databaseURL: required('FIREBASE_DATABASE_URL'),

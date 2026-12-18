@@ -7,7 +7,12 @@ let client = null;
 
 function start() {
   const clientId = `aqua-api-${Math.random().toString(16).slice(2, 10)}`;
-  client = mqtt.connect(cfg.mqtt.url, { clientId, reconnectPeriod: 5000, connectTimeout: 15000 });
+  const options = { clientId, reconnectPeriod: 5000, connectTimeout: 15000 };
+  if (cfg.mqtt.username || cfg.mqtt.password) {
+    options.username = cfg.mqtt.username;
+    options.password = cfg.mqtt.password;
+  }
+  client = mqtt.connect(cfg.mqtt.url, options);
 
   client.on('connect', () => {
     console.log('[mqtt] đã kết nối', cfg.mqtt.url);
