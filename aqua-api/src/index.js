@@ -9,9 +9,19 @@ const app = express();
 app.use(cors());
 app.use(express.json({ limit: '100kb' }));
 
-// Health check (Render dùng route này; cũng dùng để ping chống ngủ)
+// Health check + theo dõi RAM
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok', mqtt: mqttService.isConnected(), uptime: Math.round(process.uptime()) });
+  const memory = process.memoryUsage();
+  res.json({
+    status: 'ok',
+    mqtt: mqttService.isConnected(),
+    uptime: Math.round(process.uptime()),
+    memory: {
+      rssMB: Number((memory.rss / 1024 / 1024).toFixed(2)),
+      heapUsedMB: Number((memory.heapUsed / 1024 / 1024).toFixed(2)),
+      heapTotalMB: Number((memory.heapTotal / 1024 / 1024).toFixed(2)),
+    },
+  });
 });
 
 app.use('/users', require('./routes/users'));
